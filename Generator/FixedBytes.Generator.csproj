@@ -5,9 +5,9 @@
     <Nullable>enable</Nullable>
     <IsRoslynComponent>true</IsRoslynComponent>
     <PackageId>FixedBytes.Generator</PackageId>
-    <Version>1.1.0</Version>
+    <Version>1.2.0</Version>
     <Authors>FixedBytes</Authors>
-    <Description>Generate exact and zero-padded unmanaged byte slots with checked reinterpretation for Unity and .NET.</Description>
+    <Description>Inline unmanaged byte slots with checked reinterpretation, offset reads, writes and range copies for Unity and .NET.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <IncludeBuildOutput>false</IncludeBuildOutput>
     <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>

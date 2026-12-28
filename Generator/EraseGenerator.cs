@@ -41,8 +41,9 @@ public sealed class EraseGenerator : ISourceGenerator
     {
         internal readonly List<InvocationExpressionSyntax> Sites = new();
         internal readonly SortedSet<int> Sizes = new();
-        internal readonly List<ExpressionSyntax> ReadReceivers = new();
+        internal readonly List<ExpressionSyntax> SlotReceivers = new();
         internal bool UsesFixedBytes;
+        internal bool UsesByteAccess;
 
         public void OnVisitSyntaxNode(SyntaxNode node)
         {
@@ -54,12 +55,15 @@ public sealed class EraseGenerator : ISourceGenerator
                      access.Name is GenericNameSyntax { Arity: 1 } generic && generic.Identifier.ValueText == "Erase"):
                     Sites.Add(call);
                     break;
-                case InvocationExpressionSyntax read when read.Expression is MemberAccessExpressionSyntax member &&
-                    member.Name.Identifier.ValueText is "AsRef" or "AsPrefix" or "AsPrefixRef" or "TryAsPrefix":
-                    ReadReceivers.Add(member.Expression);
+                case InvocationExpressionSyntax invocation when invocation.Expression is MemberAccessExpressionSyntax member &&
+                    member.Name.Identifier.ValueText is "AsRef" or "AsPrefix" or "AsPrefixRef" or "TryAsPrefix" or
+                        "Read" or "TryRead" or "Write" or "TryWrite" or "WriteTo" or "TryWriteTo" or
+                        "ReadFrom" or "TryReadFrom" or "CopyTo" or "TryCopyTo":
+                    SlotReceivers.Add(member.Expression);
                     break;
                 case IdentifierNameSyntax id:
                     if (id.Identifier.ValueText == "FixedBytes") UsesFixedBytes = true;
+                    else if (id.Identifier.ValueText == "ByteAccess") UsesByteAccess = true;
                     else AddSize(id.Identifier.ValueText);
                     break;
                 case StructDeclarationSyntax declaration when declaration.Modifiers.Any(SyntaxKind.PartialKeyword):
@@ -88,9 +92,9 @@ public sealed class EraseGenerator : ISourceGenerator
         var types = new SortedDictionary<string, StorageRequests>(StringComparer.Ordinal);
         var sizes = calls.Sizes;
         var pending = calls.Sites;
-        // A consumer may only read a slot returned by a referenced assembly via
+        // A consumer may only access a slot returned by a referenced assembly via
         // 'var', with no BytesN identifier or Erase call anywhere in its source.
-        foreach (var group in calls.ReadReceivers.GroupBy(node => node.SyntaxTree))
+        foreach (var group in calls.SlotReceivers.GroupBy(node => node.SyntaxTree))
         {
             var model = original.GetSemanticModel(group.Key);
             foreach (var node in group)
@@ -107,7 +111,7 @@ public sealed class EraseGenerator : ISourceGenerator
             var source = SourceEmitter.Emit(types, sizes, ImportedSizes(original, sizes));
             return original.AddSyntaxTrees(CSharpSyntaxTree.ParseText(source, (CSharpParseOptions)context.ParseOptions));
         }
-        var compilation = sizes.Count > 0 && pending.Count > 0 ? WithStorage() : original;
+        var compilation = (sizes.Count > 0 || calls.UsesByteAccess) && pending.Count > 0 ? WithStorage() : original;
 
         // A chained call can depend on the return type of an earlier generated method.
         // Rebind only unresolved receivers after making newly discovered overloads visible.
@@ -176,7 +180,8 @@ public sealed class EraseGenerator : ISourceGenerator
             pending = unresolved;
         }
 
-        if (sizes.Count != 0 && original.Options is CSharpCompilationOptions { AllowUnsafe: false })
+        bool needsStorage = sizes.Count != 0 || calls.UsesByteAccess;
+        if (needsStorage && original.Options is CSharpCompilationOptions { AllowUnsafe: false })
         {
             context.ReportDiagnostic(Diagnostic.Create(UnsafeRequired, Location.None));
             return;
@@ -196,8 +201,8 @@ public sealed class EraseGenerator : ISourceGenerator
             }
         }
 
-        string output = sizes.Count == 0 ? "namespace FixedBytes { }" :
-            SourceEmitter.Emit(types, sizes, ImportedSizes(original, sizes));
+        string output = needsStorage ? SourceEmitter.Emit(types, sizes, ImportedSizes(original, sizes)) :
+            "namespace FixedBytes { }";
         context.AddSource("FixedBytes.g.cs", SourceText.From(output, Encoding.UTF8));
     }
 

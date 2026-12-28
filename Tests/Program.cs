@@ -120,7 +120,7 @@ internal readonly struct Properties
     public Properties(int a, int b) => (X,Y) = (a,b);
 }
 
-internal static unsafe class Program
+internal static unsafe partial class Program
 {
     static void Expect(bool ok, string name)
     {
@@ -418,6 +418,7 @@ internal static unsafe class Program
     {
         TestContainers();
         TestCapacity();
+        TestOffsets();
         TestLayout();
         TestArchitecture();
         TestMetadata();
@@ -444,6 +445,12 @@ internal static unsafe class Program
         bytes = GC.GetAllocatedBytesForCurrentThread() - start;
         Console.WriteLine("Erase<Bytes64> / Erase64 / prefix x " + iterations + ", managed bytes = " + bytes);
         Expect(paddedResult == result && bytes == 0, "padded allocation test");
+        OffsetLoop(padded, 1000);
+        start = GC.GetAllocatedBytesForCurrentThread();
+        int offsetResult = OffsetLoop(padded, iterations);
+        bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+        Console.WriteLine("Offset reads / writes / range copies x " + iterations + ", managed bytes = " + bytes);
+        Expect(offsetResult == result && bytes == 0, "offset allocation test");
         Console.WriteLine("PASS");
     }
 }

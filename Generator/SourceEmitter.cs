@@ -7,7 +7,9 @@ internal static class SourceEmitter
 {
     internal static string Emit(SortedDictionary<string, StorageRequests> types, SortedSet<int> sizes, HashSet<int> imported)
     {
-        var code = new StringBuilder(Header);
+        var code = new StringBuilder(Header).AppendLine(OffsetEmitter.Runtime);
+        if (sizes.Count == 0) return code.AppendLine("}").ToString();
+        code.AppendLine(BitCopy);
         foreach (int n in sizes)
         {
             if (imported.Contains(n)) continue;
@@ -78,6 +80,8 @@ internal static class SourceEmitter
             BitCopy.Expand<{pair.Key}, Bytes{n}>(in value, {requests.Size}, {n});");
         }
         foreach (int n in sizes)
+        {
+            OffsetEmitter.AppendExtensions(code, n);
             code.AppendLine($@"
         public static ref T AsRef<T>(this ref Bytes{n} value) where T : unmanaged =>
             ref BitCopy.Alias<Bytes{n}, T>(ref value, {n});
@@ -102,6 +106,7 @@ internal static class SourceEmitter
 
         public static ref T AsPrefixRef<T>(this ref Bytes{n} value) where T : unmanaged =>
             ref BitCopy.Alias<Bytes{n}, T>(ref value, {n}, prefix: true);");
+        }
         code.AppendLine("    }\n}");
         return code.ToString();
     }
@@ -118,7 +123,9 @@ using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 namespace FixedBytes
-{
+{";
+
+    private const string BitCopy = @"
     internal static unsafe class BitCopy
     {
         [MethodImpl(MethodImplOptions.NoInlining)]

@@ -35,6 +35,14 @@ internal static unsafe class LayoutChecks
         where T : unmanaged where U : unmanaged
     {
         if (sizeof(T) != sizeof(U)) throw new Exception(typeof(T) + " size");
+        Bytes4096 packet = default;
+        packet.Write(0, (byte)0x84);
+        packet.Write(sizeof(T) + 1, (byte)0x41);
+        packet.Write(1, in original);
+        T returned = packet.Read<T>(1);
+        if (!packet.TryRead(1, out T unaligned) ||
+            packet.Read<byte>() != 0x84 || packet.Read<byte>(sizeof(T) + 1) != 0x41)
+            throw new Exception(typeof(T) + " offset bounds");
         fixed (T* src = &original, a = &copy, b = &other, view = &alias)
         fixed (U* slot = &data)
         {
@@ -42,7 +50,9 @@ internal static unsafe class LayoutChecks
             for (int i = 0; i < sizeof(T); ++i)
             {
                 byte value = ((byte*)src)[i];
-                if (value != ((byte*)slot)[i] || value != ((byte*)a)[i] || value != ((byte*)b)[i])
+                if (value != ((byte*)slot)[i] || value != ((byte*)a)[i] || value != ((byte*)b)[i] ||
+                    value != ((byte*)&packet)[i + 1] || value != ((byte*)&unaligned)[i] ||
+                    value != ((byte*)&returned)[i])
                     throw new Exception(typeof(T) + " differs at byte " + i);
             }
             ((byte*)view)[sizeof(T) - 1] ^= 0x80;
@@ -77,6 +87,10 @@ for size in presets:
             throw new Exception("capacity {size}");
         for (int i = 1; i < {size}; i++)
             if (((byte*)&a)[i] != 0) throw new Exception("nonzero tail in Bytes{size}");
+        a.Write({size - 1}, (byte)0x10);
+        if (a.Read<byte>({size - 1}) != 0x10 || a.TryWrite({size}, v) ||
+            a.TryRead({size}, out byte _) || !a.TryCopyTo(ref b, {size - 1}, 0, 1) || b.Read<byte>() != 0x10)
+            throw new Exception("offset in Bytes{size}");
     }}""")
 print("    public static void Main() {")
 for n in names:

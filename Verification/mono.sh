@@ -18,11 +18,20 @@ function compile_cs() {
         -define:"${DEFINES:-FIXEDBYTES_MONO}" -analyzer:"$analyzer" "$@"
 }
 compile_cs -target:library -out:"$out/Referenced.dll" Tests/Referenced/*.cs
-compile_cs -r:"$out/Referenced.dll" -out:"$out/Program.exe" Tests/Program.cs
+compile_cs -r:"$out/Referenced.dll" -out:"$out/Program.exe" Tests/Program.cs Tests/Offsets.cs
 "$runner" "$out/Program.exe"
 compile_cs -r:"$out/Referenced.dll" -out:"$out/SharedRead.exe" Verification/SharedRead.cs
 "$runner" "$out/SharedRead.exe"
 echo "PASS reading a slot imported through var"
+compile_cs -checked+ -r:"$out/Referenced.dll" -out:"$out/OffsetOnly.exe" Verification/OffsetOnly.cs
+"$runner" "$out/OffsetOnly.exe"
+compile_cs -checked+ -out:"$out/RawOnly.exe" Verification/RawOnly.cs
+"$runner" "$out/RawOnly.exe"
+echo "PASS checked offset access with an imported slot and with no slots"
+python3 Verification/readme_examples.py > "$out/Examples.cs"
+compile_cs -out:"$out/Examples.exe" "$out/Examples.cs" Samples/QuickStart.cs
+"$runner" "$out/Examples.exe"
+echo "PASS README and quick-start examples"
 python3 Verification/layout_cases.py > "$out/Layouts.cs"
 compile_cs -out:"$out/Layouts.exe" "$out/Layouts.cs"
 "$runner" "$out/Layouts.exe"
@@ -56,4 +65,10 @@ expect_error FB005 'namespace FixedBytes { partial struct Bytes64 { public int E
 expect_error CS1501 'class Test { void Wrong(long v) { v.Erase(); v.Erase(64); } }'
 expect_error CS1510 'class T { void Wrong() { 1.Erase64().AsPrefixRef<int>() = 3; } }'
 expect_error CS8168 'class T { ref int Wrong() { var slot = 1.Erase64(); return ref slot.AsPrefixRef<int>(); } }'
+expect_error CS1510 'class T { void Wrong() { 1.Erase64().Write(5, 1); } }'
+expect_error CS0206 'class T { Bytes4 Packet => default; void Wrong(long v) { Packet.ReadFrom(in v, 1); } }'
+expect_error CS8377 'class T { void Wrong(Bytes8 s) { s.Read<string>(0); } }'
+expect_error CS8377 'class T { void Wrong(Bytes8 s, string v) { s.Write(0, in v); } }'
+expect_error CS8377 'class T { void Wrong(Bytes8 s, string v) { s.WriteTo(ref v, 0); } }'
+expect_error CS8377 'class T { void Wrong(string v, int x) { ByteAccess.Copy(in v, 0, ref x, 0, 1); } }'
 echo 'PASS compile-time rejection cases'

@@ -2,10 +2,11 @@
 
 **This project is entirely powered by AI. If you don’t like it or reject AI-generated code, feel free to ignore it—that’s perfectly fine. In short, this is a simple project that implements unmanaged struct type erasure for C# 10. You can also write your own code generator to achieve the same result.**
 
-FixedBytes is a C# source generator for storing `unmanaged` values in strongly typed, inline byte slots. An 8-byte position and an 8-byte velocity both erase to `Bytes8`. A 4-byte color erases to `Bytes4`. To put all three in the same container, explicitly choose a larger slot.
+FixedBytes is a C# source generator for storing `unmanaged` values in strongly typed, inline byte slots. An 8-byte position and an 8-byte velocity both erase to `Bytes8`. A 4-byte color erases to `Bytes4`. To put all three in the same container, explicitly choose a larger slot. You can also [read or write at byte offsets](#read-and-write-at-byte-offsets) in a slot or an existing unmanaged struct.
 
 ```csharp
 using System;
+using System.Runtime.InteropServices;
 using FixedBytes;
 
 public struct Position { public float X, Y; }
@@ -50,7 +51,7 @@ The generator is written in C# 10. Its output works with C# 9. The included Unit
 Use a compiler with source generator support and a target that provides the .NET Standard 2.1 memory APIs. In your project's directory, install the local package from the release folder.
 
 ```sh
-dotnet add package FixedBytes.Generator --version 1.1.0 --source /path/to/dist
+dotnet add package FixedBytes.Generator --version 1.2.0 --source /path/to/dist
 ```
 
 Enable fixed buffers in the consuming project.
@@ -87,7 +88,71 @@ The 44 explicit capacities below cover common scalar widths, Unity vector and ma
 
 The target is part of the generic type or method name, so the return type is known at compile time. There is no `Erase(int)` overload. For example, a 9-byte input can use `Erase12()` or `Erase<Bytes16>()`. Calling `Erase8()` fails at compile time. Calling `Erase13()` also fails because 13 is outside the preset list.
 
-## Read and edit a slot
+## Read and write at byte offsets
+
+Offsets and counts are **zero-based bytes**. A write changes exactly the requested range and preserves the surrounding bytes. Reads return independent copies. Offsets such as 1 and 13 are valid even for an 8-byte value. The methods copy through byte spans and never expose an unaligned typed reference.
+
+This example uses the imports and `Position` from the first example. The packed packet places its position at byte 1, between two one-byte fields.
+
+```csharp
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public struct PositionPacket
+{
+    public byte Version;
+    public Position Data;
+    public byte Flags;
+}
+
+public static class OffsetExample
+{
+    public static bool Run()
+    {
+        var p = new Position { X = 3, Y = 4 };
+        Bytes64 slot = default;
+        slot.Write(13, in p);                      // Slot bytes 13 through 20
+        Position copy = slot.Read<Position>(13);
+
+        var packet = new PositionPacket { Version = 5, Flags = 0x80 };
+        Bytes8 payload = copy.Erase();
+        payload.WriteTo(ref packet, offset: 1);    // Change only packet.Data
+
+        ByteAccess.Write(ref packet, 5, 7f);        // Update the packed Y field safely
+        payload.ReadFrom(in packet, offset: 1);    // Refill the same Bytes8
+        if (payload.Read<float>(4) != 7) return false;
+
+        // Move only the 8-byte payload from the larger slot.
+        slot.CopyTo(ref packet, sourceOffset: 13, destinationOffset: 1, byteCount: 8);
+
+        // Read the packed fields into an aligned local.
+        ByteAccess.Read(in packet, 1, out Position result);
+        return result.X == 3 && result.Y == 4 && packet.Version == 5 && packet.Flags == 0x80;
+    }
+}
+```
+
+| Call on a `BytesN` slot | Offset is measured in | Bytes copied |
+| --- | --- | --- |
+| `slot.Read<T>(offset)` or `slot.Read(offset, out T value)` | Slot | `sizeof(T)` into a value |
+| `slot.Write(offset, in value)` | Slot | `sizeof(T)` from a value |
+| `slot.WriteTo(ref destination, offset)` | Destination | All N bytes from the slot |
+| `slot.ReadFrom(in source, offset)` | Source | All N bytes into the existing slot |
+| `slot.CopyTo(ref destination, sourceOffset, destinationOffset, byteCount)` | Both | Exactly `byteCount` |
+
+Use `slot.Read<T>()`, `slot.Write(value)`, `slot.WriteTo(ref destination)` or `slot.ReadFrom(in source)` for offset zero. The `in` modifier is optional at call sites. Write to a variable, a writable field, an array element or a span element. A temporary or a property returning a copy cannot receive a write.
+
+**Whole slots and partial copies.** `WriteTo` on `Bytes64` always writes 64 bytes, including any zero padding. To transfer an 8-byte value at offset 13 into a smaller destination, use `slot.CopyTo(ref destination, 13, 0, 8)` or `slot.Read(13, out Position value)`. The slot carries no original length.
+
+**Direct struct access.** `ByteAccess.Write(ref destination, offset, in value)` and `ByteAccess.Read(in source, offset, out T value)` work with any unmanaged types, including private types and generic parameters constrained to `unmanaged`. Use `ByteAccess.Copy(in source, sourceOffset, ref destination, destinationOffset, byteCount)` for a partial copy between ordinary structs. These operations use runtime `sizeof` and require no `Erase()` call.
+
+**Bounds and overlap.** Each operation validates the full range against the actual source and destination sizes before copying. Negative offsets or counts, overflowing ranges and insufficient space throw `ArgumentOutOfRangeException`. A zero-length copy at either end is valid. A source and destination may overlap, including a single slot copied into itself. The result matches copying from a snapshot. These operations provide no synchronization between threads.
+
+**Non-throwing calls.** Use `slot.TryRead(offset, out T value)`, `slot.TryWrite(offset, in value)`, `slot.TryWriteTo(ref destination, offset)`, `slot.TryReadFrom(in source, offset)` and `slot.TryCopyTo(ref destination, sourceOffset, destinationOffset, byteCount)`. The zero-offset shortcuts also have `Try` forms. The static equivalents are `ByteAccess.TryRead`, `ByteAccess.TryWrite` and `ByteAccess.TryCopy`. On a range error these return `false`, leave `ref` destinations unchanged and set `out` values to `default`.
+
+All offsets use the current platform's managed memory layout. Account for padding and pointer width when choosing offsets. The methods preserve raw bytes, including native byte order and any padding in a copied value.
+
+**Packed fields on ARM32.** Direct access to an unaligned floating-point field such as `packet.Data.Y` can fault on Mono ARM32. Pass the whole packet to `ByteAccess.Read` or `ByteAccess.Write` with the field's byte offset. Use an aligned local for typed arithmetic. See the [platform notes](TESTS.md#mono-arm-caveats).
+
+## Reinterpret a slot
 
 | Operation | Required size of T | Result |
 | --- | --- | --- |
@@ -145,7 +210,7 @@ Layouts follow managed `sizeof`, including alignment and padding. A `bool` uses 
 | Unity 32-bit WebGL player | Automatic 4-byte pointers and 8-byte alignment for `long` |
 | Unspecified AnyCPU | Defaults to 64-bit. Use `FIXEDBYTES_32` for 32-bit and add `FIXEDBYTES_ALIGN8` when required |
 
-Use `FIXEDBYTES_ALIGN4` or `FIXEDBYTES_ALIGN8` to override 64-bit scalar alignment. Unity Editor, `ENABLE_MONO` and a recognized Mono core library select Mono layout rules. For a standalone Mono application compiled against generic reference assemblies, define `FIXEDBYTES_MONO`.
+Use `FIXEDBYTES_ALIGN4` or `FIXEDBYTES_ALIGN8` to tell the generator how the target aligns 64-bit scalars. These symbols do not change the runtime layout or the pointer width. Unity Editor, `ENABLE_MONO` and a recognized Mono core library select Mono layout rules. For a standalone Mono application compiled against generic reference assemblies, define `FIXEDBYTES_MONO`.
 
 If a layout changes across architectures, build separately for each target. This matters for pointers, `nint`, some tuples and alignment-sensitive fields. A single compiled method has a fixed return type. Runtime checks also guard against mismatched layouts. For a single AnyCPU binary, prefer fixed-width fields or branch on `IntPtr.Size` and write to appropriately sized slots with `BytesN.From`.
 

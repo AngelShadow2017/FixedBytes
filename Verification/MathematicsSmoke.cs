@@ -27,7 +27,17 @@ namespace FixedBytesDemo
             mixed[1] = quaternion.identity.Erase64();
             mixed[2] = transform;
             mixed[0].AsPrefixRef<float3>().x += 5;
-            return mixed[0].AsPrefix<float3>().x == 6 && mixed[1].AsPrefix<quaternion>().value.w == 1 &&
+
+            Bytes64 offsets = default;
+            offsets.Write(1, in position);
+            offsets.Write(37, new double3(31, 32, 33));
+            var existing = float4x4.identity;
+            rows[0].WriteTo(ref existing, 16);
+            Bytes12 column = default;
+            column.ReadFrom(in existing, 16);
+            return offsets.Read<float3>(1).y == 7 && offsets.Read<double3>(37).z == 33 &&
+                   column == rows[0] && existing.c0.x == 1 && existing.c1.y == 7 && existing.c3.w == 1 &&
+                   mixed[0].AsPrefix<float3>().x == 6 && mixed[1].AsPrefix<quaternion>().value.w == 1 &&
                    mixed[2].As<float4x4>().c0.x == 1 &&
                    rows[0].As<float3>().y == 7 && mask.As<bool3>().z && uv.As<float2>().y == 4 &&
                    (float)halves.As<half4>().w == 1f && rotation.As<float4>().w == 1f &&
