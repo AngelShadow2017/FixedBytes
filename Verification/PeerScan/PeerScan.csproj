@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <LangVersion>10</LangVersion>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../Generator/FixedBytes.Generator.csproj" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="3.8.0" />
+    <EmbeddedResource Include="../../Samples/QuickStart.cs" LogicalName="QuickStart.cs" />
+    <EmbeddedResource Include="../../Samples/SlotMarkers.cs" LogicalName="SlotMarkers.cs" />
+  </ItemGroup>
+</Project>

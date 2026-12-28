@@ -20,6 +20,9 @@ function compile_cs() {
 compile_cs -target:library -out:"$out/Referenced.dll" Tests/Referenced/*.cs
 compile_cs -r:"$out/Referenced.dll" -out:"$out/Program.exe" Tests/Program.cs
 "$runner" "$out/Program.exe"
+compile_cs -r:"$out/Referenced.dll" -out:"$out/SharedRead.exe" Verification/SharedRead.cs
+"$runner" "$out/SharedRead.exe"
+echo "PASS reading a slot imported through var"
 python3 Verification/layout_cases.py > "$out/Layouts.cs"
 compile_cs -out:"$out/Layouts.exe" "$out/Layouts.cs"
 "$runner" "$out/Layouts.exe"
@@ -41,4 +44,16 @@ expect_error CS1510 'class T { void Wrong() { 1.Erase().AsRef<int>() = 3; } }'
 expect_error FB001 'struct S { public string Text; } class T { void Wrong(S s) { s.Erase(); } }'
 expect_error FB001 'class Test { void Wrong<T>(T t) where T : unmanaged { t.Erase(); } }'
 expect_error FB001 '[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Auto)] struct S { public int X; } class T { void Wrong(S s) { s.Erase(); } }'
+expect_error FB003 'class Test { void Wrong(long v) { v.Erase<Bytes4>(); } }'
+expect_error FB003 'class Test { void Wrong(long v) { v.Erase4(); } }'
+expect_error FB003 'class Test { void Wrong(long v) { v.Erase<Bytes64>(); v.Erase().Erase<Bytes4>(); } }'
+expect_error FB003 'class Test { void Wrong(long v) { v.Erase64().Erase32(); } }'
+expect_error FB004 'class Test { void Wrong(byte v) { v.Erase<Bytes13>(); } }'
+expect_error FB004 'class Test { void Wrong(byte v) { v.Erase13(); } }'
+expect_error FB004 'class Test { void Wrong(byte v) { v.Erase<ulong>(); } }'
+expect_error FB004 'class Test { void Wrong(byte v) { v.Erase0(); } }'
+expect_error FB005 'namespace FixedBytes { partial struct Bytes64 { public int Extra { get; set; } } }'
+expect_error CS1501 'class Test { void Wrong(long v) { v.Erase(); v.Erase(64); } }'
+expect_error CS1510 'class T { void Wrong() { 1.Erase64().AsPrefixRef<int>() = 3; } }'
+expect_error CS8168 'class T { ref int Wrong() { var slot = 1.Erase64(); return ref slot.AsPrefixRef<int>(); } }'
 echo 'PASS compile-time rejection cases'

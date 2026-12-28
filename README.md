@@ -2,9 +2,7 @@
 
 **This project is entirely powered by AI. If you don’t like it or reject AI-generated code, feel free to ignore it—that’s perfectly fine. In short, this is a simple project that implements unmanaged struct type erasure for C# 10. You can also write your own code generator to achieve the same result.**
 
-让内存大小相同的 `unmanaged` 值共用一个强类型容器。Roslyn 在编译时按需生成 `BytesN` 和具体的 `.Erase()` 重载。每个槽位只保存 N 字节的内联数据，没有类型标签、引用或额外的长度字段。
-
-## 快速使用
+FixedBytes is a C# source generator for storing `unmanaged` values in strongly typed, inline byte slots. An 8-byte position and an 8-byte velocity both erase to `Bytes8`. A 4-byte color erases to `Bytes4`. To put all three in the same container, explicitly choose a larger slot.
 
 ```csharp
 using System;
@@ -15,45 +13,47 @@ public struct Velocity { public float X, Y; }
 
 public static class Example
 {
-    public static float Run()
+    public static Position Run()
     {
         var p = new Position { X = 1, Y = 2 };
         var v = new Velocity { X = 3, Y = 4 };
 
-        var data = p.Erase();   // 编译期类型为 Bytes8
-        Span<Bytes8> rows = stackalloc Bytes8[2];
-        rows[0] = data;
-        rows[1] = v.Erase();
-        // rows[1] = 1.Erase(); // Bytes4 不能赋给 Bytes8
+        Bytes8 exact = p.Erase();
+        Velocity bits = exact.As<Velocity>();     // Same bytes, different interpretation
 
-        ref Position edit = ref rows[0].AsRef<Position>();
-        edit.X += rows[1].As<Velocity>().X;
+        Span<Bytes64> rows = stackalloc Bytes64[3];
+        rows[0] = p.Erase<Bytes64>();             // 8 input bytes + 56 zero bytes
+        rows[1] = v.Erase64();                    // Shorthand for the generic form
+        rows[2] = 42.Erase64();                   // 4 input bytes + 60 zero bytes
 
-        Position result = rows[0].As<Position>();
-        return result.X;        // 4，原始 p.X 仍是 1
+        ref Position edit = ref rows[0].AsPrefixRef<Position>();
+        edit.X += rows[1].AsPrefix<Velocity>().X;
+        return rows[0].AsPrefix<Position>();      // (4, 2). The original p is unchanged.
     }
 }
 ```
 
-若要放入列表，直接写 `var list = new List<Bytes8> { p.Erase(), v.Erase() };`，并导入 `System.Collections.Generic`。读取时用 `list[0].As<Position>()`。列表索引器按值返回，修改时先取出槽位再写回。需要原地修改时，使用变量、数组或 `Span<Bytes8>` 的可写元素。
+Each `BytesN` occupies exactly N bytes. The slot stores no length or type tag. The caller must know what to read. Both forms of erasure copy the source's managed memory representation, including any internal padding. Explicit expansion clears every byte after the source.
 
-## Unity 2022.3 和 Unity 6
+## Install
 
-1. 导入 `dist/FixedBytes.unitypackage`。也可以将完整压缩包里 `Unity/Assets` 的内容复制进项目的 `Assets`，保留 `.meta`。两种方式选一种。
-2. 对使用它的程序集开启 **Allow ‘unsafe’ Code**。有 `.asmdef` 时在对应的 Assembly Definition 上启用 `allowUnsafeCode`。默认程序集使用 Player Settings 中的同名选项。API 兼容级别选择 **.NET Standard 2.1**。
-3. 脚本中添加 `using FixedBytes;`，然后直接调用 `.Erase()`。可复制 `Samples/QuickStart.cs` 并调用 `FixedBytesDemo.QuickStart.Run()`，应返回 `true`。
+### Unity 2022.3 and Unity 6
 
-在 Unity 中也可以直接使用 `new UnityEngine.Vector2(1, 2).Erase()`。和上面的 `Position` 一样，它得到 `Bytes8`。生成器使用 C# 10 编写，输出代码兼容 C# 9。生成器 DLL 仅在编译时加载。手动配置 DLL 时，请使用 **RoslynAnalyzer** 标签，取消 Any Platform、Editor 和 Standalone，放在不受其他 asmdef 限制的目录。
+1. Import `dist/FixedBytes.unitypackage`. Alternatively, copy the contents of `Unity/Assets` into your project's `Assets` directory, including the `.meta` files. Use one installation method.
+2. Enable **Allow ‘unsafe’ Code** for the consuming assembly. For an assembly definition, enable `allowUnsafeCode` on the corresponding `.asmdef`. For a default assembly, use Player Settings. Select the **.NET Standard 2.1** API compatibility level.
+3. Add `using FixedBytes;` to the calling script. To check the installation, copy `Samples/QuickStart.cs` into your project and call `FixedBytesDemo.QuickStart.Run()`. It should return `true`.
 
-## 普通 .NET 项目
+The generator is written in C# 10. Its output works with C# 9. The included Unity metadata labels the DLL `RoslynAnalyzer` and disables it as a runtime plug-in. If you configure the DLL manually, disable Any Platform, Editor and Standalone and place it outside unrelated assembly definition scopes.
 
-运行时需要 .NET Standard 2.1 对应的 API。以下用 C# 10 和 SDK 风格项目。将下载的 NuGet 包放到本地目录，在消费项目目录中运行这条命令并替换路径。
+### .NET
+
+Use a compiler with source generator support and a target that provides the .NET Standard 2.1 memory APIs. In your project's directory, install the local package from the release folder.
 
 ```sh
-dotnet add package FixedBytes.Generator --version 1.0.0 --source /path/to/dist
+dotnet add package FixedBytes.Generator --version 1.1.0 --source /path/to/dist
 ```
 
-项目文件中开启固定缓冲区支持。
+Enable fixed buffers in the consuming project.
 
 ```xml
 <PropertyGroup>
@@ -61,7 +61,7 @@ dotnet add package FixedBytes.Generator --version 1.0.0 --source /path/to/dist
 </PropertyGroup>
 ```
 
-也可跳过 NuGet，直接把 DLL 作为 Analyzer 引入项目。请勿同时加载两份生成器。
+If you prefer a direct DLL reference, skip the NuGet step and use an analyzer item.
 
 ```xml
 <ItemGroup>
@@ -69,49 +69,101 @@ dotnet add package FixedBytes.Generator --version 1.0.0 --source /path/to/dist
 </ItemGroup>
 ```
 
-## 接口语义
+## Choose a size
 
-| 操作 | 行为 |
+**Automatic erasure** uses `value.Erase()`. The generator infers the concrete source layout and emits the corresponding slot on demand. A packed 3-byte structure becomes `Bytes3` and a 513-byte structure becomes `Bytes513`. The preset list does not limit automatic erasure.
+
+**Explicit capacity** uses `value.Erase<Bytes64>()` or `value.Erase64()`. Both return `Bytes64`. The same source type can use several capacities in one method. The compiler rejects an undersized destination with `FB003`, including when the source is an existing slot. Equal capacity is valid. There is no truncation or rounding up.
+
+The 44 explicit capacities below cover common scalar widths, Unity vector and matrix layouts, larger 16-byte groups and 64-byte blocks. The generator emits only the requested combinations.
+
+| Inclusive range in bytes | Step | Examples |
+| --- | --- | --- |
+| 1, 2 | Individual widths | Byte and 16-bit values |
+| 4–64 | 4 | 8, 12, 20, 24, 28, 36, 48, 64 |
+| 80–256 | 16 | 80, 96, 112, 128, 192, 256 |
+| 320–1024 | 64 | 320, 384, 512, 768, 1024 |
+| 2048, 4096 | Individual widths | Larger fixed buffers |
+
+The target is part of the generic type or method name, so the return type is known at compile time. There is no `Erase(int)` overload. For example, a 9-byte input can use `Erase12()` or `Erase<Bytes16>()`. Calling `Erase8()` fails at compile time. Calling `Erase13()` also fails because 13 is outside the preset list.
+
+## Read and edit a slot
+
+| Operation | Required size of T | Result |
+| --- | --- | --- |
+| `slot.As<T>()` | Exactly N | Independent value |
+| `slot.AsRef<T>()` | Exactly N | Writable reference to the slot |
+| `slot.TryAs(out T value)` | Exactly N | Copy on success |
+| `slot.AsPrefix<T>()` | At most N | Copy of the first `sizeof(T)` bytes |
+| `slot.AsPrefixRef<T>()` | At most N | Writable reference starting at byte zero |
+| `slot.TryAsPrefix(out T value)` | At most N | Prefix copy on success |
+| `Bytes8.From(value)` | Exactly 8 | Explicit exact-size copy with a runtime check |
+| `Bytes64.Size` | — | Compile-time constant 64 |
+
+Use **prefix access** to restore a value from a larger slot. For an 8-byte position in `Bytes64`, `slot.AsPrefix<Position>()` succeeds and `slot.As<Position>()` throws. The exact-size APIs retain their original checks. Prefix reads know the slot capacity only. For example, reading a 12-byte prefix after writing 8 bytes also reads four zero bytes.
+
+The runtime verifies sizes before copying or returning a reference. A mismatch throws `ArgumentException`. The two `Try` methods return `false` and write `default` on a size mismatch. Neither one checks type identity.
+
+Use a writable variable, array element or span element for reference access. A `List<T>` indexer returns a copy. To update a list element, retrieve the slot, modify it and assign it back. Keep the reference within the storage lifetime and use suitably aligned storage, especially inside packed outer structs. When alignment is uncertain, use a copying read.
+
+## Add interfaces for scanners
+
+Every generated slot is a **partial struct**. Put the following declaration in a normal source file in the same assembly and namespace as the generated slot. See `Samples/SlotMarkers.cs`.
+
+```csharp
+namespace FixedBytes
+{
+    public interface IScanSlot
+    {
+        int Capacity { get; }
+    }
+
+    public partial struct Bytes64 : IScanSlot
+    {
+        public readonly int Capacity => Size;
+    }
+}
+```
+
+A marker interface may also be empty. Methods, attributes and computed properties preserve the layout. Instance fields and automatic properties add storage and trigger `FB005`. A generic constraint such as `where T : unmanaged, IScanSlot` lets a scanner or algorithm use the interface without boxing the value.
+
+Other Roslyn generators running in the same compilation see the handwritten declaration and its interfaces. They cannot rely on seeing the fields or members emitted by FixedBytes during that pass. Tools inspecting the compiled assembly see the combined type.
+
+Slots default to assembly-internal visibility. To share a slot across assemblies, declare `public partial struct Bytes64 { }` in the common assembly, or use the public interface example above. Enable the generator in each consumer. Consumers reuse the public type from the referenced assembly. Add interfaces in the owning assembly, since C# partial declarations cannot span assemblies.
+
+## Target architecture
+
+Layouts follow managed `sizeof`, including alignment and padding. A `bool` uses one byte and a `char` uses two. The generator reads the compilation target. The examples below assume the default packing rules.
+
+| Target | Configuration |
 | --- | --- |
-| `value.Erase()` | 按实际布局推断返回类型，复制数据到新的 `BytesN` |
-| `slot.As<T>()` | 复制 N 字节，按 T 解释，同样大小的其他类型也可读取 |
-| `slot.AsRef<T>()` | 返回指向当前槽位的可写托管引用，不复制数据 |
-| `slot.TryAs(out T value)` | 成功时拷贝到输出变量。大小不符时写入默认值并返回 `false` |
-| `Bytes8.From(value)` | 已知槽位大小时显式写入，同样检查大小 |
-| `Bytes8.Size` | 编译期常量 8 |
+| Unity 2022.3+ Editor | Always uses the 64-bit editor layout |
+| .NET x86, x64, ARM, ARM64 | The generator reads `PlatformTarget` |
+| Unity 64-bit player | Default. `FIXEDBYTES_64` explicitly selects it |
+| Unity Android ARMv7 | Add `FIXEDBYTES_32` to Scripting Define Symbols |
+| Unity 32-bit x86 | Add `FIXEDBYTES_32`. For Android x86 also add `FIXEDBYTES_ALIGN4` |
+| Unity 32-bit WebGL player | Automatic 4-byte pointers and 8-byte alignment for `long` |
+| Unspecified AnyCPU | Defaults to 64-bit. Use `FIXEDBYTES_32` for 32-bit and add `FIXEDBYTES_ALIGN8` when required |
 
-- `As`、`AsRef` 和 `From` 都会在访问内容前核对源、目标的 `sizeof` 和槽位大小。大小不符会抛出 `ArgumentException`。需避免异常分配时使用 `TryAs`。它只检查大小，不能辨认原始类型。
-- 转换成功路径不装箱，不分配托管对象。创建列表、数组、扩容、装箱给 `object`、首次初始化和异常路径另计。大型结构体按值返回依然有复制和栈空间成本。
-- `AsRef` 直接修改槽位。请确保其存储可写且满足目标类型的对齐要求，尤其要留意用 Pack 压紧的外层结构。不要将引用带出存储的有效期。若 T 内有指针，复制的仅是指针值，指向的内存仍由调用方管理。
-- `==`、`Equals` 和 `GetHashCode` 按全部字节处理，包含填充字节。不同的填充内容可能影响比较结果。若数据要保存或跨机器传输，请另行定义字节序、对齐和字段编码。
+Use `FIXEDBYTES_ALIGN4` or `FIXEDBYTES_ALIGN8` to override 64-bit scalar alignment. Unity Editor, `ENABLE_MONO` and a recognized Mono core library select Mono layout rules. For a standalone Mono application compiled against generic reference assemblies, define `FIXEDBYTES_MONO`.
 
-## 32 位和 64 位
+If a layout changes across architectures, build separately for each target. This matters for pointers, `nint`, some tuples and alignment-sensitive fields. A single compiled method has a fixed return type. Runtime checks also guard against mismatched layouts. For a single AnyCPU binary, prefer fixed-width fields or branch on `IntPtr.Size` and write to appropriately sized slots with `BytesN.From`.
 
-生成器读取编译目标，不依赖运行 Roslyn 的机器位数。普通 `int`、两个 `float` 等布局与位数无关。带指针、`nint` 或对齐填充的类型需要匹配目标平台。
+## Limits and diagnostics
 
-| 目标 | 设置 |
-| --- | --- |
-| Unity Editor 2022.3+ | 始终使用 64 位编辑器布局，忽略播放器的位数覆盖 |
-| .NET 指定 x86、x64、ARM 或 ARM64 | 通过 `PlatformTarget` 指定，生成器自动读取 |
-| Unity 64 位播放器 | 默认使用 64 位。可显式定义 `FIXEDBYTES_64` |
-| Unity Android ARMv7 | 在 Scripting Define Symbols 加入 `FIXEDBYTES_32`，按 ARM32 的 8 字节 long 对齐推断 |
-| Unity 32 位 x86 | 加入 `FIXEDBYTES_32`。若为 Android x86，再加入 `FIXEDBYTES_ALIGN4` |
-| Unity WebGL 32 位播放器 | 自动使用 4 字节指针和 8 字节 long 对齐 |
-| 未指定架构的 AnyCPU | 默认 64 位。32 位目标使用 `FIXEDBYTES_32`，若 long 按 8 字节对齐再加 `FIXEDBYTES_ALIGN8` |
+| Code | Meaning | Action |
+| --- | --- | --- |
+| `FB001` | The source layout cannot be inferred | Use an accessible, closed unmanaged type or an exact `BytesN.From(value)` call |
+| `FB002` | Unsafe compilation is off | Enable unsafe code on the consuming assembly |
+| `FB003` | The requested capacity is too small | Choose a larger preset or use `Erase()` |
+| `FB004` | The manual target is unsupported | Choose a preset from the table above |
+| `FB005` | A handwritten slot adds instance storage | Replace the field or auto-property with a computed member |
 
-`FIXEDBYTES_ALIGN4` 和 `FIXEDBYTES_ALIGN8` 用来覆盖 64 位整数及双精度数的对齐。Unity Editor、`ENABLE_MONO` 和可识别的 Mono mscorlib 自动采用 Mono 的布局规则。通过通用引用程序集编译并部署到独立 Mono 时，请定义 `FIXEDBYTES_MONO`，尤其是用到值元组或含显式 Size 的顺序布局时。
+- The generator handles sequential and explicit layouts, packing, fixed buffers, nested unmanaged types, enums and closed generic structs. Private nested types, open generic parameters, hidden implementation fields and runtime-dependent layouts can prevent automatic inference. Types containing managed references are rejected.
+- Successful operations use inline storage and avoid managed allocations after warm-up. Creating or growing collections, boxing, first-use initialization and exceptions can allocate. Large slots increase stack and copy costs.
+- Equality and hashing include all bytes, including padding. Copying a pointer preserves its address only. The caller owns the pointed-to memory. Use an explicit encoding for persistent or cross-platform data.
+- On Mono 6.12 ARM64 with inlining disabled, some floating-point fixed buffers and unusually misaligned floating-point layouts can hit JIT issues on by-value returns. Prefer the `Try` or reference APIs for those layouts. See [verification notes](TESTS.md).
 
-**对于同一份托管程序集同时运行在多种架构的情况**，C# 方法返回类型在编译时已经固定。若某个结构体在两端大小不同，请为每个目标分别编译，或改用固定宽度字段。对于必须共用同一份程序集的场景，可以根据 `IntPtr.Size` 分支分别使用 `Bytes4.From(handle)` 和 `Bytes8.From(handle)` 写入不同容器。即便配置错误，运行时检查也会在复制前拒绝大小不符的操作。
+## Build and verify
 
-## 自动推导的边界
-
-- 普通使用只需要可访问的具体 `unmanaged` 类型。支持顺序布局、显式布局、Pack、Size、枚举、嵌套结构体、固定缓冲区和已封闭的泛型。大小包含填充，以托管内存为准，例如 `bool` 是 1 字节，`char` 是 2 字节。大小按使用生成，受 CLR 值类型上限及目标平台栈空间限制。
-- 生成器扫描源代码里的 `value.Erase()` 调用和 `BytesN` 类型名。`FB001` 表示不能安全生成具体的重载。请将私有嵌套类型声明为程序集可访问的 `internal`，或用 `BytesN.From(value)`。开放泛型的 T、运行时决定宽度的 SIMD 类型、隐藏实际字段的引用程序集以及无法确定的自动布局也可用显式入口。包含托管引用的类型始终被拒绝。`FB002` 表示需要开启 unsafe 编译选项。
-- 默认每个程序集内部按 N 共享类型。即便源类型来自不同 DLL，只要在同一个程序集调用 `.Erase()`，同尺寸就会得到同一类型。若多个程序集要直接传递同一个 `List<Bytes8>`，在大家共同引用的程序集里放一条空声明 `namespace FixedBytes { public partial struct Bytes8 { } }`，让生成器在那里定义公共槽位。消费者也启用生成器，自动复用公共类型。参见 `Tests/Referenced/Shared.cs`。
-- Mono 6.12 ARM64 JIT 在禁用内联时，某些仅含浮点固定数组或非对齐浮点字段的结构体按值传递可能失真。这类布局优先使用 `TryAs(out T)` 或 `AsRef<T>()`。详见测试记录。
-
-## 源码与验证
-
-- `Generator/` 包含目标布局推导、程序集元数据读取与代码生成。
-- `Tests/` 覆盖容器、跨程序集复用、引用写回及分配计数。`Verification/` 包含 250 个确定性布局用例和负向编译测试。
-- 使用 .NET 8 SDK 与 Python 3，在项目根目录执行 `python3 Packaging/release.py` 可重新生成安装包。验证命令与平台记录见 [TESTS.md](TESTS.md)。
+Run `dotnet build FixedBytes.sln -c Release` from the source root. The release script `python3 Packaging/release.py` builds the local NuGet package, Unity import and source ZIP. The [test report](TESTS.md) includes reproduction commands and target coverage.

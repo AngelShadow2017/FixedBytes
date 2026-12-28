@@ -64,8 +64,24 @@ for n in names:
         if (!slot.TryAs(out {n} other)) throw new Exception("{n} TryAs");
         Check(in v, in slot, in copy, in other, ref slot.AsRef<{n}>());
     }}""")
+# Check every supported capacity through both call forms, including the zero tail.
+presets = [1, 2, *range(4, 65, 4), *range(80, 257, 16), *range(320, 1025, 64), 2048, 4096]
+for size in presets:
+    print(f"""
+    private static void TestCapacity{size}()
+    {{
+        byte v = 0xAF;
+        var a = v.Erase{size}();
+        Bytes{size} b = v.Erase<Bytes{size}>();
+        if (a != b || sizeof(Bytes{size}) != {size} || a.AsPrefix<byte>() != v)
+            throw new Exception("capacity {size}");
+        for (int i = 1; i < {size}; i++)
+            if (((byte*)&a)[i] != 0) throw new Exception("nonzero tail in Bytes{size}");
+    }}""")
 print("    public static void Main() {")
 for n in names:
     print(f"        Test{n}();")
-print('        Console.WriteLine("PASS 250 layouts");')
+for size in presets:
+    print(f"        TestCapacity{size}();")
+print(f'        Console.WriteLine("PASS {len(names)} layouts and {len(presets)} capacity presets");')
 print("    }\n}")

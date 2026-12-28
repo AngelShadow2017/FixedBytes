@@ -5,9 +5,9 @@
     <Nullable>enable</Nullable>
     <IsRoslynComponent>true</IsRoslynComponent>
     <PackageId>FixedBytes.Generator</PackageId>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <Authors>FixedBytes</Authors>
-    <Description>Generate fixed-size unmanaged storage and checked reinterpretation for Unity and .NET.</Description>
+    <Description>Generate exact and zero-padded unmanaged byte slots with checked reinterpretation for Unity and .NET.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <IncludeBuildOutput>false</IncludeBuildOutput>
     <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
@@ -17,5 +17,6 @@
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="3.8.0" PrivateAssets="all" />
     <None Include="$(OutputPath)$(AssemblyName).dll" Pack="true" PackagePath="analyzers/dotnet/cs" />
     <None Include="../README.md" Pack="true" PackagePath="/" />
+    <None Include="../TESTS.md" Pack="true" PackagePath="/" />
   </ItemGroup>
 </Project>

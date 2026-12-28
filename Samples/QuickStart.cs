@@ -15,23 +15,23 @@ namespace FixedBytesDemo
 
     public static class QuickStart
     {
-        // 可以在 Unity 或普通 .NET 项目中调用 FixedBytesDemo.QuickStart.Run()。
+        // Call FixedBytesDemo.QuickStart.Run() from Unity or a .NET project.
         public static bool Run()
         {
             var p = new Position { X = 1, Y = 2 };
             var v = new Velocity { X = 3, Y = 4 };
+            Span<Bytes8> exact = stackalloc Bytes8[2];
+            exact[0] = p.Erase();
+            exact[1] = v.Erase();
+            exact[0].AsRef<Position>().X += exact[1].As<Velocity>().X;
 
-            var first = p.Erase();                  // 自动得到 Bytes8
-            Span<Bytes8> rows = stackalloc Bytes8[2];
-            rows[0] = first;
-            rows[1] = v.Erase();                   // 相同大小，容器类型相同
-
-            ref Position edit = ref rows[0].AsRef<Position>();
-            edit.X += rows[1].As<Velocity>().X;    // 直接修改第 0 个槽位
-
-            Position result = rows[0].As<Position>();
-            return result.X == 4 && result.Y == 2 && p.X == 1 &&
-                   rows[0].As<Velocity>().X == 4 && !rows[0].TryAs(out int _);
+            // The first eight bytes hold the position. The remaining 56 are zero.
+            Bytes64 slot = p.Erase<Bytes64>();
+            if (slot != p.Erase64()) return false;
+            slot.AsPrefixRef<Position>().Y += 10;
+            Position restored = slot.AsPrefix<Position>();
+            return restored.X == 1 && restored.Y == 12 && p.Y == 2 &&
+                   exact[0].As<Position>().X == 4 && !slot.TryAs(out Position _);
         }
     }
 }

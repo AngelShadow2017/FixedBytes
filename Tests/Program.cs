@@ -3,11 +3,26 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using FixedBytes;
 using OtherAssembly;
+using LargeSlot = FixedBytes.Bytes128;
 #if NET8_0_OR_GREATER
 using System.Runtime.Intrinsics;
 #endif
 
 #pragma warning disable CS0649
+namespace FixedBytes
+{
+    internal interface IScannable
+    {
+        int Capacity { get; }
+    }
+
+    // Hand-written part visible to other tools before the generators run.
+    internal partial struct Bytes64 : IScannable
+    {
+        public readonly int Capacity => Size;
+    }
+}
+
 internal struct Position
 {
     public float X, Y;
@@ -91,7 +106,12 @@ internal struct Wrapper { public Bytes4 Data; }
 internal unsafe struct Floats { public fixed float Values[4]; }
 internal struct Prefixed<T> where T : unmanaged { public byte Tag; public T Body; }
 internal struct Identity<T> where T : unmanaged { public T Value; }
-internal struct HasOwnMethod { public int Erase() => 42; }
+internal struct HasOwnMethod
+{
+    public int Erase() => 42;
+    public int Erase64() => 123;
+    public int Erase<T>() => 80;
+}
 internal readonly struct Properties
 {
     public static readonly string Ignored = "static";
@@ -152,6 +172,76 @@ internal static unsafe class Program
         Expect(stack[0].As<Velocity>().X == 22 && data.As<Position>().X == 6, "stack");
         var target = new Wrapper { Data = 123.Erase() }.Erase();
         Expect(target.As<int>() == 123, "slot field");
+    }
+
+    static int GetCapacity<T>(in T value) where T : unmanaged, IScannable => value.Capacity;
+
+    static void CheckTail<T>(in T slot, int used) where T : unmanaged
+    {
+        fixed (T* data = &slot)
+            for (int i = used; i < sizeof(T); i++)
+                Expect(((byte*)data)[i] == 0, "unused bytes are zero");
+    }
+
+    static void TestCapacity()
+    {
+        var p = new Position { X = 11, Y = 22 };
+        Bytes8 natural = p.Erase();
+        Bytes64 typed = p.Erase<Bytes64>();
+        Bytes64 shortcut = p.Erase64();
+        Bytes16 smaller = p.Erase<Bytes16>();
+        LargeSlot alias = p.Erase<LargeSlot>();
+        Expect(typed == shortcut && sizeof(Bytes64) == 64 && GetCapacity(typed) == 64, "partial marker");
+        Expect(natural == p.Erase8() && natural == p.Erase<Bytes8>(), "equal capacity");
+        Expect(smaller == p.Erase16() && alias == p.Erase128(), "multiple capacities");
+        Expect(natural.Erase64() == typed && p.Erase().Erase<Bytes64>() == typed, "repack existing slot");
+        Expect(p.Erase64().Erase128() == alias, "chained capacity");
+        CheckTail(typed, 8);
+        CheckTail(smaller, 8);
+        CheckTail(alias, 8);
+        Expect(typed.AsPrefix<Position>().X == 11 && typed.AsPrefix<Velocity>().Y == 22, "prefix copy");
+        Expect(typed.AsPrefix<Bytes8>() == natural && typed.As<Bytes64>() == typed, "prefix slot");
+        Expect(typed.TryAsPrefix(out Position copy) && copy.Y == 22, "try prefix");
+        copy.X = -7;
+        Expect(typed.AsPrefix<Position>().X == 11, "copy independent");
+        Expect(!typed.TryAs(out Position _) && !typed.TryAsPrefix(out Bytes128 _), "strict and prefix limits");
+        bool threw = false;
+        try { typed.As<Position>(); } catch (ArgumentException) { threw = true; }
+        Expect(threw, "strict read still rejects a shorter type");
+        threw = false;
+        try { typed.AsPrefix<Bytes128>(); } catch (ArgumentException) { threw = true; }
+        Expect(threw, "oversized prefix copy");
+        threw = false;
+        try { typed.AsPrefixRef<Bytes128>() = default; } catch (ArgumentException) { threw = true; }
+        Expect(threw && typed == shortcut, "oversized prefix ref");
+        ref Position edit = ref typed.AsPrefixRef<Position>();
+        edit.Y = 99;
+        Expect(typed.AsPrefix<Velocity>().Y == 99 && p.Y == 22 && typed != shortcut, "prefix write");
+        CheckTail(typed, 8);
+        var mixed = new List<Bytes64> { p.Erase64(), 3.Erase<Bytes64>(), new ThreeFloats { Z = 8 }.Erase64() };
+        Expect(mixed[1].AsPrefix<int>() == 3 && mixed[2].AsPrefix<ThreeFloats>().Z == 8, "mixed sizes");
+        var array = new[] { shortcut, typed };
+        ref var live = ref array[1].AsPrefixRef<Velocity>();
+        GC.Collect();
+        live.X = 100;
+        Expect(array[1].AsPrefix<Position>().X == 100 && array[0] == shortcut, "managed prefix alias");
+
+        Bytes12 odd = new Three { Tag = 9, Number = -2 }.Erase12();
+        Expect(odd.AsPrefix<Three>().Number == -2 && odd.AsPrefix<Three>().Tag == 9, "packed prefix");
+        CheckTail(odd, 3);
+        var negative = (-1L).Erase64();
+        for (int i = 0; i < 8; i++) Expect(((byte*)&negative)[i] == 255, "raw prefix");
+        CheckTail(negative, 8);
+        var enumSlot = State.Ready.Erase<Bytes32>();
+        Expect(enumSlot == State.Ready.Erase32() && enumSlot.AsPrefix<State>() == State.Ready, "enum");
+        var ptrSlot = new WithPointer { Handle = (nint)123 }.Erase64();
+        CheckTail(ptrSlot, sizeof(WithPointer));
+        Expect(ptrSlot.AsPrefix<WithPointer>().Handle == (nint)123, "platform-dependent input");
+        var alreadyUsed = new HasOwnMethod();
+        Expect(alreadyUsed.Erase64() == 123 && alreadyUsed.Erase<int>() == 80, "unrelated overloads");
+        Expect(1.Erase<Bytes8>() == 1.Erase8(), "public shared slot");
+        var large = new Large().Erase<Bytes1024>();
+        CheckTail(large, 513);
     }
 
     static void TestLayout()
@@ -308,9 +398,26 @@ internal static unsafe class Program
         return sum;
     }
 
+    static int PaddedLoop(Bytes64[] rows, int count)
+    {
+        int sum = 0;
+        for (int i = 0; i < count; i++)
+        {
+            ref Bytes64 slot = ref rows[i & 7];
+            var input = new Pair<int> { A = i, B = i + 1 };
+            slot = input.Erase<Bytes64>();
+            if (slot != input.Erase64()) return -1;
+            slot.AsPrefixRef<Pair<int>>().A++;
+            if (!slot.TryAsPrefix(out Pair<int> result) || result.A != result.B) return -1;
+            sum = unchecked(sum + slot.AsPrefix<Pair<int>>().A);
+        }
+        return sum;
+    }
+
     static void Main()
     {
         TestContainers();
+        TestCapacity();
         TestLayout();
         TestArchitecture();
         TestMetadata();
@@ -330,6 +437,13 @@ internal static unsafe class Program
         long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
         Console.WriteLine("Erase / AsRef / As / TryAs / List.Contains x " + iterations + ", managed bytes = " + bytes);
         Expect(result == unchecked((int)((long)iterations * (iterations + 1) / 2)) && bytes == 0, "allocation test");
+        var padded = new Bytes64[8];
+        PaddedLoop(padded, 1000);
+        start = GC.GetAllocatedBytesForCurrentThread();
+        int paddedResult = PaddedLoop(padded, iterations);
+        bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+        Console.WriteLine("Erase<Bytes64> / Erase64 / prefix x " + iterations + ", managed bytes = " + bytes);
+        Expect(paddedResult == result && bytes == 0, "padded allocation test");
         Console.WriteLine("PASS");
     }
 }

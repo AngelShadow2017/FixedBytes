@@ -22,7 +22,14 @@ namespace FixedBytesDemo
             Bytes28 pose = new RigidTransform(quaternion.identity, position).Erase();
             Bytes36 matrix = float3x3.identity.Erase();
             Bytes64 transform = float4x4.identity.Erase();
-            return rows[0].As<float3>().y == 7 && mask.As<bool3>().z && uv.As<float2>().y == 4 &&
+            Span<Bytes64> mixed = stackalloc Bytes64[3];
+            mixed[0] = position.Erase<Bytes64>();
+            mixed[1] = quaternion.identity.Erase64();
+            mixed[2] = transform;
+            mixed[0].AsPrefixRef<float3>().x += 5;
+            return mixed[0].AsPrefix<float3>().x == 6 && mixed[1].AsPrefix<quaternion>().value.w == 1 &&
+                   mixed[2].As<float4x4>().c0.x == 1 &&
+                   rows[0].As<float3>().y == 7 && mask.As<bool3>().z && uv.As<float2>().y == 4 &&
                    (float)halves.As<half4>().w == 1f && rotation.As<float4>().w == 1f &&
                    point.As<double3>().z == 7 && pose.As<RigidTransform>().pos.y == 7 &&
                    matrix.As<float3x3>().c1.y == 1f && transform.As<float4x4>().c3.w == 1f;

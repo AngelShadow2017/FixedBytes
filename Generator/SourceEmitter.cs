@@ -5,7 +5,7 @@ namespace FixedBytes.Generator;
 
 internal static class SourceEmitter
 {
-    internal static string Emit(SortedDictionary<string, (int Size, bool IsEnum)> types, SortedSet<int> sizes, HashSet<int> imported)
+    internal static string Emit(SortedDictionary<string, StorageRequests> types, SortedSet<int> sizes, HashSet<int> imported)
     {
         var code = new StringBuilder(Header);
         foreach (int n in sizes)
@@ -53,17 +53,55 @@ internal static class SourceEmitter
         public static bool operator !=(Bytes{n} left, Bytes{n} right) => !left.Equals(right);
     }}");
         }
-        code.AppendLine("    internal static class EraseExtensions\n    {");
+        code.AppendLine("    internal static unsafe partial class EraseExtensions\n    {");
         foreach (var pair in types)
         {
             // C# disallows a 'this in' receiver for an enum.
-            string mode = pair.Value.IsEnum ? "" : "in ";
-            code.AppendLine($@"        public static Bytes{pair.Value.Size} Erase(this {mode}{pair.Key} value) =>
-            Bytes{pair.Value.Size}.From(in value);");
+            var requests = pair.Value;
+            string receiver = (requests.IsEnum ? "" : "in ") + pair.Key;
+            if (requests.Exact)
+                code.AppendLine($@"        public static Bytes{requests.Size} Erase(this {receiver} value) =>
+            Bytes{requests.Size}.From(in value);");
+
+            if (requests.Typed.Count > 0)
+            {
+                code.AppendLine($@"        public static TSlot Erase<TSlot>(this {receiver} value) where TSlot : unmanaged
+        {{");
+                foreach (int n in requests.Typed)
+                    code.AppendLine($@"            if (typeof(TSlot) == typeof(Bytes{n}))
+                return BitCopy.Expand<{pair.Key}, TSlot>(in value, {requests.Size}, {n});");
+                code.AppendLine(@"            throw new ArgumentException(""Use a supported FixedBytes.BytesN target."");
+        }");
+            }
+            foreach (int n in requests.Shortcuts)
+                code.AppendLine($@"        public static Bytes{n} Erase{n}(this {receiver} value) =>
+            BitCopy.Expand<{pair.Key}, Bytes{n}>(in value, {requests.Size}, {n});");
         }
         foreach (int n in sizes)
-            code.AppendLine($@"        public static ref T AsRef<T>(this ref Bytes{n} value) where T : unmanaged =>
-            ref BitCopy.Alias<Bytes{n}, T>(ref value, {n});");
+            code.AppendLine($@"
+        public static ref T AsRef<T>(this ref Bytes{n} value) where T : unmanaged =>
+            ref BitCopy.Alias<Bytes{n}, T>(ref value, {n});
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static T AsPrefix<T>(this in Bytes{n} value) where T : unmanaged
+        {{
+            BitCopy.Copy(in value, out T result, {n}, prefix: true);
+            return result;
+        }}
+
+        public static bool TryAsPrefix<T>(this in Bytes{n} value, out T result) where T : unmanaged
+        {{
+            if (sizeof(T) > {n} || sizeof(Bytes{n}) != {n})
+            {{
+                result = default;
+                return false;
+            }}
+            BitCopy.Copy(in value, out result, {n}, prefix: true);
+            return true;
+        }}
+
+        public static ref T AsPrefixRef<T>(this ref Bytes{n} value) where T : unmanaged =>
+            ref BitCopy.Alias<Bytes{n}, T>(ref value, {n}, prefix: true);");
         code.AppendLine("    }\n}");
         return code.ToString();
     }
@@ -88,15 +126,29 @@ namespace FixedBytes
             throw new ArgumentException($""FixedBytes needs {expected} bytes. Source has {from}, destination has {to}."");
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static void Copy<TFrom, TTo>(in TFrom value, out TTo result, int expected)
+        internal static TSlot Expand<TFrom, TSlot>(in TFrom value, int size, int capacity)
+            where TFrom : unmanaged where TSlot : unmanaged
+        {
+            if (sizeof(TFrom) != size || sizeof(TSlot) != capacity || size > capacity)
+                throw new ArgumentException($""Expected {size} input bytes and {capacity} slot bytes. Actual sizes are {sizeof(TFrom)} and {sizeof(TSlot)}."");
+
+            // Initialize the entire destination before copying, including the unused tail.
+            TSlot result = default;
+            fixed (TFrom* source = &value)
+                global::System.Buffer.MemoryCopy(source, &result, sizeof(TSlot), sizeof(TFrom));
+            return result;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static void Copy<TFrom, TTo>(in TFrom value, out TTo result, int expected, bool prefix = false)
             where TFrom : unmanaged where TTo : unmanaged
         {
-            if (sizeof(TFrom) != expected || sizeof(TTo) != expected)
+            if (sizeof(TFrom) != expected || (prefix ? sizeof(TTo) > expected : sizeof(TTo) != expected))
                 Mismatch(sizeof(TFrom), sizeof(TTo), expected);
 
             fixed (TFrom* source = &value)
             fixed (TTo* destination = &result)
-                global::System.Buffer.MemoryCopy(source, destination, sizeof(TTo), sizeof(TFrom));
+                global::System.Buffer.MemoryCopy(source, destination, sizeof(TTo), sizeof(TTo));
         }
 
         // Fixed buffers need byte-wise equality over the entire buffer, including its tail.
@@ -116,10 +168,10 @@ namespace FixedBytes
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static ref TTo Alias<TFrom, TTo>(ref TFrom value, int expected)
+        internal static ref TTo Alias<TFrom, TTo>(ref TFrom value, int expected, bool prefix = false)
             where TFrom : unmanaged where TTo : unmanaged
         {
-            if (sizeof(TFrom) != expected || sizeof(TTo) != expected)
+            if (sizeof(TFrom) != expected || (prefix ? sizeof(TTo) > expected : sizeof(TTo) != expected))
                 Mismatch(sizeof(TFrom), sizeof(TTo), expected);
 
             // Keep a managed byref so the GC can relocate an array containing the slot.

@@ -5,6 +5,7 @@ import re
 import subprocess
 import tarfile
 import zipfile
+import xml.etree.ElementTree as ET
 
 root = pathlib.Path(__file__).resolve().parent.parent
 dist = root / "dist"
@@ -12,7 +13,8 @@ dist.mkdir(exist_ok=True)
 subprocess.run(["dotnet", "pack", "Generator", "-c", "Release", "-o", str(dist)],
                cwd=root, check=True)
 dll = root / "Generator/bin/Release/netstandard2.0/FixedBytes.Generator.dll"
-nuget = dist / "FixedBytes.Generator.1.0.0.nupkg"
+version = ET.parse(root / "Generator/FixedBytes.Generator.csproj").findtext("PropertyGroup/Version")
+nuget = dist / f"FixedBytes.Generator.{version}.nupkg"
 with zipfile.ZipFile(nuget) as archive:
     assert archive.read("analyzers/dotnet/cs/" + dll.name) == dll.read_bytes()
     assert not any(name.startswith("lib/") for name in archive.namelist())
@@ -22,6 +24,10 @@ assets = {
     "Assets/FixedBytes/" + dll.name: dll.read_bytes(),
     "Assets/FixedBytes/" + dll.name + ".meta": (root / "Packaging" / (dll.name + ".meta")).read_bytes(),
 }
+for path, data in assets.items():
+    output = root / "Unity" / path
+    output.parent.mkdir(exist_ok=True, parents=True)
+    output.write_bytes(data)
 unity = dist / "FixedBytes.unitypackage"
 with tarfile.open(unity, "w:gz", format=tarfile.USTAR_FORMAT) as archive:
     for path, data in assets.items():
