@@ -1,5 +1,7 @@
 # FixedBytes
 
+**This project is entirely powered by AI. If you don’t like it or reject AI-generated code, feel free to ignore it—that’s perfectly fine. In short, this is a simple project that implements unmanaged struct type erasure for C# 10. You can also write your own code generator to achieve the same result.**
+
 让内存大小相同的 `unmanaged` 值共用一个强类型容器。Roslyn 在编译时按需生成 `BytesN` 和具体的 `.Erase()` 重载。每个槽位只保存 N 字节的内联数据，没有类型标签、引用或额外的长度字段。
 
 ## 快速使用
